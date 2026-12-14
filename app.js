@@ -36,6 +36,66 @@ const TournamentEngine = {
       : `${groupCount} grupos (${sizes.join(" + ")})`;
   },
 
+  // Opciones válidas de tamaño del cuadro eliminatorio (2 = Final, 4 = Semifinales, 8 = Cuartos)
+  validKnockoutSizes(teamCount, groupCount) {
+    const sizes = this.groupSizes(teamCount, groupCount);
+    const minGroupSize = Math.min(...sizes);
+    const options = [];
+    for (const koSize of [2, 4, 8]) {
+      if (koSize > teamCount) continue;
+      // Garantiza que cada grupo tenga suficientes parejas para aportar clasificados
+      if (koSize < groupCount) continue;
+      const minNeededPerGroup = Math.ceil(koSize / groupCount);
+      if (minGroupSize >= minNeededPerGroup) {
+        options.push(koSize);
+      }
+    }
+    return options.length ? options : [2];
+  },
+
+  defaultKnockoutSize(teamCount, groupCount) {
+    const valid = this.validKnockoutSizes(teamCount, groupCount);
+    // Preferir que no pasen todos los equipos si hay una ronda más exigente disponible
+    const nonAll = valid.filter((s) => s < teamCount);
+    const pool = nonAll.length ? nonAll : valid;
+    if (groupCount >= 4 && pool.includes(8)) return 8;
+    if (groupCount === 2 && pool.includes(4)) return 4;
+    if (groupCount === 1 && pool.includes(4)) return 4;
+    return pool[pool.length - 1];
+  },
+
+  describeKnockoutChoice(teamCount, groupCount, koSize) {
+    const roundLabel =
+      koSize === 8 ? "Cuartos (8)" : koSize === 4 ? "Semifinales (4)" : "Final directa (2)";
+
+    if (groupCount === 1) {
+      return `${roundLabel} · Pasan los ${koSize} primeros`;
+    }
+    if (koSize === groupCount) {
+      return `${roundLabel} · Pasa el 1.º de cada grupo`;
+    }
+    if (koSize % groupCount === 0) {
+      const perGroup = koSize / groupCount;
+      return `${roundLabel} · Pasan los ${perGroup} primeros por grupo`;
+    }
+    const base = Math.floor(koSize / groupCount);
+    const extra = koSize % groupCount;
+    const rankName = base === 1 ? "segundos" : "terceros";
+    return `${roundLabel} · ${base} por grupo + ${extra} mejores ${rankName}`;
+  },
+
+  getQualificationRules(teamCount, groupCount, requestedKoSize = null) {
+    const valid = this.validKnockoutSizes(teamCount, groupCount);
+    const koSize =
+      requestedKoSize && valid.includes(requestedKoSize)
+        ? requestedKoSize
+        : this.defaultKnockoutSize(teamCount, groupCount);
+
+    const directPerGroup = Math.floor(koSize / groupCount);
+    const extraWildcards = koSize % groupCount;
+    return { koSize, directPerGroup, extraWildcards };
+  },
+
   assignGroups(teamNames, requestedGroups = null) {
     const valid = this.validGroupCounts(teamNames.length);
     let defaultGroups = 4;
@@ -126,6 +186,18 @@ const TournamentEngine = {
     return games.map(([a, b]) => `${a}-${b}`).join(", ");
   },
 
+  compareStandingRows(a, b) {
+    if (b.points !== a.points) return b.points - a.points;
+    const gdA = a.gamesFor - a.gamesAgainst;
+    const gdB = b.gamesFor - b.gamesAgainst;
+    if (gdB !== gdA) return gdB - gdA;
+    const goalDiffA = a.goalsFor - a.goalsAgainst;
+    const goalDiffB = b.goalsFor - b.goalsAgainst;
+    if (goalDiffB !== goalDiffA) return goalDiffB - goalDiffA;
+    if (b.goalsFor !== a.goalsFor) return b.goalsFor - a.goalsFor;
+    return a.team.id - b.team.id;
+  },
+
   calculateStandings(teams, matches) {
     const stats = new Map(
       teams.map((t) => [
@@ -174,49 +246,68 @@ const TournamentEngine = {
       rowB.points += aWon ? 0 : 2;
     }
 
-    return Array.from(stats.values()).sort((a, b) => {
-      if (b.points !== a.points) return b.points - a.points;
-      const gdA = a.gamesFor - a.gamesAgainst;
-      const gdB = b.gamesFor - b.gamesAgainst;
-      if (gdB !== gdA) return gdB - gdA;
-      const goalDiffA = a.goalsFor - a.goalsAgainst;
-      const goalDiffB = b.goalsFor - b.goalsAgainst;
-      if (goalDiffB !== goalDiffA) return goalDiffB - goalDiffA;
-      if (b.goalsFor !== a.goalsFor) return b.goalsFor - a.goalsFor;
-      return a.team.id - b.team.id;
-    });
+    return Array.from(stats.values()).sort((a, b) => this.compareStandingRows(a, b));
   },
 
-  generateKnockoutBracket(groupStandings, startId = 1000) {
+  generateKnockoutBracket(groupStandings, startId = 1000, requestedKoSize = null) {
     const totalTeams = groupStandings.reduce((acc, g) => acc + g.length, 0);
     const numGroups = groupStandings.length;
+    const { koSize, directPerGroup, extraWildcards } = this.getQualificationRules(
+      totalTeams,
+      numGroups,
+      requestedKoSize
+    );
+
     let seeded = [];
 
     if (numGroups === 1) {
-      const top4 = groupStandings[0].slice(0, 4).map((r) => r.team);
-      seeded = top4.length === 4 ? [top4[0], top4[3], top4[1], top4[2]] : top4;
-    } else if (numGroups === 2 && totalTeams >= 8) {
+      const top = groupStandings[0].slice(0, koSize).map((r) => r.team);
+      if (koSize === 8) {
+        seeded = [top[0], top[7], top[3], top[4], top[1], top[6], top[2], top[5]];
+      } else if (koSize === 4) {
+        seeded = [top[0], top[3], top[1], top[2]];
+      } else {
+        seeded = [top[0], top[1]];
+      }
+    } else if (numGroups === 2 && koSize === 8) {
       const gA = groupStandings[0].slice(0, 4).map((r) => r.team);
       const gB = groupStandings[1].slice(0, 4).map((r) => r.team);
       seeded = [gA[0], gB[3], gB[1], gA[2], gB[0], gA[3], gA[1], gB[2]];
-    } else if (numGroups === 2) {
+    } else if (numGroups === 2 && koSize === 4) {
       const gA = groupStandings[0].slice(0, 2).map((r) => r.team);
       const gB = groupStandings[1].slice(0, 2).map((r) => r.team);
       seeded = [gA[0], gB[1], gB[0], gA[1]];
-    } else if (numGroups === 3) {
-      const topTwo = groupStandings.flatMap((g) => g.slice(0, 2));
-      const bestThirds = groupStandings
-        .map((g) => g[2])
+    } else if (numGroups === 2 && koSize === 2) {
+      seeded = [groupStandings[0][0]?.team, groupStandings[1][0]?.team];
+    } else if (extraWildcards > 0) {
+      const direct = groupStandings.flatMap((g) => g.slice(0, directPerGroup));
+      const wildcards = groupStandings
+        .map((g) => g[directPerGroup])
         .filter(Boolean)
-        .sort((a, b) => {
-          if (b.points !== a.points) return b.points - a.points;
-          const gdDiff = (b.gamesFor - b.gamesAgainst) - (a.gamesFor - a.gamesAgainst);
-          if (gdDiff !== 0) return gdDiff;
-          return (b.goalsFor - b.goalsAgainst) - (a.goalsFor - a.goalsAgainst);
-        })
-        .slice(0, 2);
-      const all8 = [...topTwo, ...bestThirds].map((r) => r.team);
-      seeded = [all8[0], all8[7], all8[3], all8[4], all8[1], all8[6], all8[2], all8[5]];
+        .sort((a, b) => this.compareStandingRows(a, b))
+        .slice(0, extraWildcards);
+      const all = [...direct, ...wildcards].map((r) => r.team);
+      if (koSize === 8) {
+        seeded = [all[0], all[7], all[3], all[4], all[1], all[6], all[2], all[5]];
+      } else if (koSize === 4) {
+        seeded = [all[0], all[3], all[1], all[2]];
+      } else {
+        seeded = all.slice(0, koSize);
+      }
+    } else if (directPerGroup === 1) {
+      const firsts = groupStandings.map((g) => g[0]?.team).filter(Boolean);
+      if (koSize === 8) {
+        seeded = [
+          firsts[0], firsts[7],
+          firsts[3], firsts[4],
+          firsts[1], firsts[6],
+          firsts[2], firsts[5],
+        ];
+      } else if (koSize === 4) {
+        seeded = [firsts[0], firsts[3], firsts[1], firsts[2]];
+      } else {
+        seeded = [firsts[0], firsts[1]];
+      }
     } else {
       const firsts = groupStandings.map((g) => g[0]?.team).filter(Boolean);
       const seconds = groupStandings.map((g) => g[1]?.team).filter(Boolean).reverse();
@@ -225,8 +316,8 @@ const TournamentEngine = {
       }
     }
 
-    const bracketSize = seeded.length >= 8 ? 8 : seeded.length >= 4 ? 4 : 2;
-    const finalSeeds = seeded.slice(0, bracketSize);
+    const finalSeeds = seeded.filter(Boolean).slice(0, koSize);
+    const bracketSize = finalSeeds.length >= 8 ? 8 : finalSeeds.length >= 4 ? 4 : 2;
     const matches = [];
     let nextId = startId;
 
@@ -318,6 +409,7 @@ const state = {
     name: "Torneo del bar",
     count: 16,
     groupCount: 4,
+    knockoutSize: 8,
     names: Array.from({ length: 16 }, (_, i) => `Pareja ${i + 1}`),
     error: null,
   },
@@ -371,12 +463,12 @@ function describeMatchContext(t, m) {
     m.round === 4
       ? "Cuartos de final"
       : m.round === 2
-        ? "Semifinal"
-        : m.round === 1 && m.matchOrder === 1
-          ? "3.er y 4.º puesto"
-          : m.round === 1
-            ? "Gran Final"
-            : `Ronda de ${m.round * 2}`;
+      ? "Semifinal"
+      : m.round === 1 && m.matchOrder === 1
+      ? "3.er y 4.º puesto"
+      : m.round === 1
+      ? "Gran Final"
+      : `Ronda de ${m.round * 2}`;
   return `Eliminatorias · ${roundName}`;
 }
 
@@ -421,9 +513,9 @@ function renderHome() {
            </div>
          </div>`
       : state.tournaments
-        .map((t) => {
-          const [label, badgeClass] = statusMap[t.status] || [t.status, "text-bg-secondary"];
-          return `
+          .map((t) => {
+            const [label, badgeClass] = statusMap[t.status] || [t.status, "text-bg-secondary"];
+            return `
               <div class="col-12 col-md-6 col-lg-4">
                 <div class="tourn-card h-100 d-flex align-items-center justify-content-between gap-2" data-open-id="${t.id}">
                   <div class="min-w-0">
@@ -438,8 +530,8 @@ function renderHome() {
                   </button>
                 </div>
               </div>`;
-        })
-        .join("");
+          })
+          .join("");
 
   return `
     <header class="bar-header d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
@@ -569,10 +661,10 @@ function renderRules() {
             <article class="rule-card r">
               <div class="rule-badge"><i class="bi bi-controller"></i> 1. Formato de partido</div>
               <ul class="rule-list">
-                <li>Todos los encuentros (grupos y eliminatorias) se disputan <strong>al mejor de 3 sets (partidas)</strong>: gana quien antes consiga <strong>2 sets</strong>.</li>
-                <li>Cada set se juega a <strong>5 goles</strong> sin diferencia de dos (un 5-4 cierra el set).</li>
-                <li>Si tras dos sets hay empate a 1-1, se disputa el <strong>tercer set de desempate</strong> a 5 goles.</li>
-                <li>Las barras <strong>Roja</strong> y <strong>Azul</strong> vienen asignadas en cada partido; si ambas parejas acuerdan cambiar de lado en el tercer set, es válido.</li>
+                <li><strong>Fase de grupos:</strong> todos los encuentros de liguilla se juegan <strong>al mejor de 3 sets</strong> (partidas a <strong>5 goles</strong> sin diferencia de dos).</li>
+                <li>Si tras dos sets hay empate a 1-1 en grupos, se disputa el <strong>tercer set de desempate</strong> a 5 goles.</li>
+                <li><strong>Eliminatorias:</strong> son a partido directo donde se proclama un <strong>ganador único</strong> que avanza de ronda.</li>
+                <li>Las barras <strong>Roja</strong> y <strong>Azul</strong> vienen asignadas en cada partido.</li>
               </ul>
             </article>
           </div>
@@ -596,13 +688,12 @@ function renderRules() {
 
           <div class="col-12 col-lg-6">
             <article class="rule-card b">
-              <div class="rule-badge"><i class="bi bi-diagram-3-fill"></i> 3. Clasificación y cruces</div>
+              <div class="rule-badge"><i class="bi bi-diagram-3-fill"></i> 3. Clasificación y eliminatorias</div>
               <ul class="rule-list">
-                <li><strong>1 grupo único:</strong> pasan los 4 primeros a semifinales (1.º vs 4.º y 2.º vs 3.º).</li>
-                <li><strong>2 grupos:</strong> pasan los 2 mejores de cada grupo (o los 4 mejores si hay 8 o más parejas) con cruces cruzados.</li>
-                <li><strong>3 grupos:</strong> pasan los 2 primeros de cada grupo más los <strong>2 mejores terceros</strong> a cuartos de final.</li>
-                <li><strong>4 o más grupos:</strong> pasan los 2 primeros de cada grupo en cuadro espejo (1.º A vs 2.º D, etc.).</li>
-                <li>Los perdedores de semifinales disputan el partido por el <strong>3.er y 4.º puesto</strong> para completar el podio.</li>
+                <li><strong>Cuadro configurable:</strong> al crear el torneo se elige si las eliminatorias empiezan en <strong>Final (2 parejas)</strong>, <strong>Semifinales (4)</strong> o <strong>Cuartos (8)</strong>.</li>
+                <li>Las plazas disponibles se reparten equitativamente entre los grupos (marcadas en verde en cada tabla) y, si sobra alguna plaza impar, la ocupan los mejores siguientes clasificados.</li>
+                <li>Los cruces enfrentan a primeros contra segundos/terceros en lados opuestos del cuadro para evitar repetir duelos del mismo grupo antes de la final.</li>
+                <li>Si hay semifinales o cuartos, los perdedores de semifinales disputan el partido por el <strong>3.er y 4.º puesto</strong>.</li>
               </ul>
             </article>
           </div>
@@ -641,14 +732,30 @@ function renderSetup() {
       Math.abs(curr - state.setup.groupCount) < Math.abs(prev - state.setup.groupCount) ? curr : prev
     );
   }
+
+  const validKoSizes = TournamentEngine.validKnockoutSizes(count, state.setup.groupCount);
+  if (!validKoSizes.includes(state.setup.knockoutSize)) {
+    state.setup.knockoutSize = TournamentEngine.defaultKnockoutSize(count, state.setup.groupCount);
+  }
+
   const sizes = TournamentEngine.groupSizes(count, state.setup.groupCount);
   const totalGroupMatches = sizes.reduce((acc, n) => acc + (n * (n - 1)) / 2, 0);
 
-  const chipsHtml = validGroups
+  const groupChipsHtml = validGroups
     .map((g) => {
       const active = g === state.setup.groupCount ? "btn-dark" : "btn-light border";
       return `<button type="button" class="btn btn-sm ${active} tnum fw-bold" data-gcount="${g}">
         ${TournamentEngine.describeGroupSplit(count, g)}
+      </button>`;
+    })
+    .join("");
+
+  const koChipsHtml = validKoSizes
+    .map((koSize) => {
+      const active = koSize === state.setup.knockoutSize ? "btn-dark" : "btn-light border";
+      const label = TournamentEngine.describeKnockoutChoice(count, state.setup.groupCount, koSize);
+      return `<button type="button" class="btn btn-sm ${active} tnum fw-bold" data-kosize="${koSize}">
+        ${label}
       </button>`;
     })
     .join("");
@@ -704,7 +811,15 @@ function renderSetup() {
             <span class="fw-bold">Formato de grupos</span>
             <span class="badge text-bg-success tnum">${totalGroupMatches} partidos</span>
           </div>
-          <div class="d-flex flex-wrap gap-2">${chipsHtml}</div>
+          <div class="d-flex flex-wrap gap-2">${groupChipsHtml}</div>
+
+          <hr class="my-3" />
+
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <span class="fw-bold">Inicio de eliminatorias y clasificados</span>
+            <span class="badge text-bg-danger tnum">Pasan ${state.setup.knockoutSize} de ${count}</span>
+          </div>
+          <div class="d-flex flex-wrap gap-2">${koChipsHtml}</div>
         </div>
 
         <div class="cab p-4">
@@ -740,6 +855,10 @@ function bindSetupEvents() {
     if (state.setup.count > 4) {
       state.setup.count -= 1;
       state.setup.names = state.setup.names.slice(0, state.setup.count);
+      state.setup.knockoutSize = TournamentEngine.defaultKnockoutSize(
+        state.setup.count,
+        state.setup.groupCount
+      );
       render();
     }
   };
@@ -748,6 +867,10 @@ function bindSetupEvents() {
     if (state.setup.count < 24) {
       state.setup.count += 1;
       state.setup.names.push(`Pareja ${state.setup.count}`);
+      state.setup.knockoutSize = TournamentEngine.defaultKnockoutSize(
+        state.setup.count,
+        state.setup.groupCount
+      );
       render();
     }
   };
@@ -755,6 +878,17 @@ function bindSetupEvents() {
   document.querySelectorAll("[data-gcount]").forEach((btn) => {
     btn.onclick = () => {
       state.setup.groupCount = Number(btn.dataset.gcount);
+      state.setup.knockoutSize = TournamentEngine.defaultKnockoutSize(
+        state.setup.count,
+        state.setup.groupCount
+      );
+      render();
+    };
+  });
+
+  document.querySelectorAll("[data-kosize]").forEach((btn) => {
+    btn.onclick = () => {
+      state.setup.knockoutSize = Number(btn.dataset.kosize);
       render();
     };
   });
@@ -797,6 +931,7 @@ function bindSetupEvents() {
       id: Date.now(),
       name: trimmedName,
       status: "GROUPS",
+      knockoutSize: state.setup.knockoutSize,
       teams,
       matches,
     };
@@ -883,7 +1018,7 @@ function renderTournament() {
   `;
 }
 
-// --- Pestaña 0: En juego (Grupos más estrechos y bloque principal más ancho y alto) ---
+// --- Pestaña 0: En juego ---
 function renderLiveTab(t) {
   const queue = getPlayableQueue(t);
   let currentMatch = queue.find((m) => m.id === state.liveMatchId) || queue[0] || null;
@@ -926,15 +1061,19 @@ function renderLiveTab(t) {
           </div>
         </div>`;
 
+    const actionLabel =
+      currentMatch.phase === "KNOCKOUT" ? "Marcar ganador" : "Introducir resultado";
+
     rightPanelHtml = `
       <section class="cab live-main-cab d-flex flex-column justify-content-between gap-4">
         <div class="d-flex flex-wrap align-items-center gap-2">
           <span class="pill-live">Partido actual</span>
           <span class="ctx-label">${contextTag}</span>
-          ${queue.length > 1
-        ? `<button id="btn-live-skip-match" class="skip-link ms-auto" title="Aplazar este partido y pasar al siguiente">Saltar partido</button>`
-        : ""
-      }
+          ${
+            queue.length > 1
+              ? `<button id="btn-live-skip-match" class="skip-link ms-auto" title="Aplazar este partido y pasar al siguiente">Saltar partido</button>`
+              : ""
+          }
         </div>
 
         <div class="field d-flex flex-column justify-content-center">
@@ -955,7 +1094,7 @@ function renderLiveTab(t) {
           <div class="col-12 col-md-4">
             <button id="btn-live-enter-score" class="cta-red w-100 h-100" data-live-id="${currentMatch.id}">
               <i class="bi bi-pencil-square fs-5"></i>
-              <span>Introducir resultado</span>
+              <span>${actionLabel}</span>
             </button>
           </div>
           <div class="col-12 col-md-8">
@@ -1097,8 +1236,30 @@ function buildGroupTablesHtml(t, highlightGroupIdx = null, stacked = false) {
     groupsMap.get(team.groupIndex).push(team);
   }
   const sortedKeys = Array.from(groupsMap.keys()).sort((a, b) => a - b);
-  const qualifiersPerGroup =
-    sortedKeys.length === 1 ? 4 : sortedKeys.length === 2 && t.teams.length >= 8 ? 4 : 2;
+  const { directPerGroup, extraWildcards } = TournamentEngine.getQualificationRules(
+    t.teams.length,
+    sortedKeys.length,
+    t.knockoutSize
+  );
+
+  // Calcular qué grupos obtienen la plaza extra por mejor siguiente clasificado
+  const wildcardGroupSet = new Set();
+  if (extraWildcards > 0) {
+    const candidates = sortedKeys
+      .map((gIdx) => {
+        const gTeams = groupsMap.get(gIdx);
+        const st = TournamentEngine.calculateStandings(
+          gTeams,
+          groupMatches.filter((m) => m.groupIndex === gIdx)
+        );
+        return st[directPerGroup] ? { gIdx, row: st[directPerGroup] } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => TournamentEngine.compareStandingRows(a.row, b.row))
+      .slice(0, extraWildcards);
+
+    candidates.forEach((c) => wildcardGroupSet.add(c.gIdx));
+  }
 
   const cardsHtml = sortedKeys
     .map((gIdx) => {
@@ -1110,10 +1271,11 @@ function buildGroupTablesHtml(t, highlightGroupIdx = null, stacked = false) {
       const letter = String.fromCharCode(65 + gIdx);
       const isHighlighted = highlightGroupIdx === gIdx;
       const isCollapsed = !!state.collapsedGroups[gIdx];
+      const qualSlots = directPerGroup + (wildcardGroupSet.has(gIdx) ? 1 : 0);
 
       const rowsHtml = standings
         .map((row, idx) => {
-          const qual = idx < qualifiersPerGroup;
+          const qual = idx < qualSlots;
           const gd = row.goalsFor - row.goalsAgainst;
           return `
             <tr class="${qual ? "q" : ""}">
@@ -1133,14 +1295,16 @@ function buildGroupTablesHtml(t, highlightGroupIdx = null, stacked = false) {
               <i class="bi ${isCollapsed ? "bi-chevron-right" : "bi-chevron-down"} small"></i>
               <span>Grupo ${letter}</span>
             </div>
-            ${isHighlighted
-          ? `<span class="badge-playing-now">jugando ahora</span>`
-          : `<span class="small fw-semibold opacity-75" style="font-style:normal;text-transform:none;">${gTeams.length} parejas</span>`
-        }
+            ${
+              isHighlighted
+                ? `<span class="badge-playing-now">jugando ahora</span>`
+                : `<span class="small fw-semibold opacity-75" style="font-style:normal;text-transform:none;">${gTeams.length} parejas</span>`
+            }
           </div>
-          ${isCollapsed
-          ? ""
-          : `<table>
+          ${
+            isCollapsed
+              ? ""
+              : `<table>
                    <thead>
                      <tr>
                        <th>#</th>
@@ -1152,7 +1316,7 @@ function buildGroupTablesHtml(t, highlightGroupIdx = null, stacked = false) {
                    </thead>
                    <tbody>${rowsHtml}</tbody>
                  </table>`
-        }
+          }
         </section>`;
 
       return stacked ? cardContent : `<div class="col-12 col-lg-6">${cardContent}</div>`;
@@ -1163,10 +1327,14 @@ function buildGroupTablesHtml(t, highlightGroupIdx = null, stacked = false) {
 }
 
 function renderGroupsTab(t) {
+  const groupCount = new Set(t.teams.map((x) => x.groupIndex)).size;
+  const { koSize } = TournamentEngine.getQualificationRules(t.teams.length, groupCount, t.knockoutSize);
+  const startLabel = koSize === 8 ? "Cuartos (8)" : koSize === 4 ? "Semifinales (4)" : "Final (2)";
+
   return `
     ${buildGroupTablesHtml(t, null, false)}
     <p class="legend-chalk mt-3">
-      <b>Marcados en verde</b> los equipos que avanzan a eliminatorias. Si hay empate, manda la diferencia de partidas, diferencia de goles y goles a favor.
+      <b>Marcados en verde</b> los ${koSize} clasificados que avanzan a <b>${startLabel}</b>. Si hay empate, manda la diferencia de partidas, diferencia de goles y goles a favor.
     </p>
   `;
 }
@@ -1179,13 +1347,18 @@ function renderKnockoutTab(t) {
     .sort((a, b) => (b.round || 0) - (a.round || 0) || a.matchOrder - b.matchOrder);
 
   if (t.status === "GROUPS") {
+    const groupCount = new Set(t.teams.map((x) => x.groupIndex)).size;
+    const { koSize } = TournamentEngine.getQualificationRules(t.teams.length, groupCount, t.knockoutSize);
+    const startLabel =
+      koSize === 8 ? "Cuartos de final (8 parejas)" : koSize === 4 ? "Semifinales (4 parejas)" : "Gran Final (2 parejas)";
+
     return `
       <section class="cab knockout-cab">
         <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
           <div class="d-flex flex-wrap align-items-center gap-2">
             <span class="pill-live ${pending === 0 ? "gold-dot" : ""}">Eliminatorias</span>
             <span class="ctx-label">
-              ${pending > 0 ? `Fase de grupos en curso · faltan ${pending} partidos` : "Todos los grupos cerrados"}
+              ${pending > 0 ? `Fase de grupos en curso · faltan ${pending} partidos` : `Inicio previsto: ${startLabel}`}
             </span>
           </div>
           <div class="d-flex gap-2">
@@ -1198,7 +1371,7 @@ function renderKnockoutTab(t) {
           <div class="plates w-100">
             <div class="plate gold">
               <span>${pending > 0 ? "Fase de grupos en curso" : "Liguilla completada"}</span>
-              <strong>${pending > 0 ? `Faltan ${pending} partidos` : "Listos para el cuadro final"}</strong>
+              <strong>${pending > 0 ? `Faltan ${pending} partidos` : `Listos para ${startLabel}`}</strong>
             </div>
             <button id="btn-generate-bracket" class="cta-red px-5 py-3" ${pending > 0 ? "disabled" : ""}>
               <span><i class="bi bi-trophy-fill me-2"></i>Generar eliminatorias</span>
@@ -1263,14 +1436,14 @@ function renderKnockoutTab(t) {
 
       const thirdCol = third
         ? renderPodiumCol({
-          placeClass: "third",
-          rankText: "3º",
-          title: "TERCER PUESTO",
-          teamName: third,
-          gif: "podio_bronce.gif",
-          titleColor: "var(--bronze)",
-          isChampion: false,
-        })
+            placeClass: "third",
+            rankText: "3º",
+            title: "TERCER PUESTO",
+            teamName: third,
+            gif: "podio_bronce.gif",
+            titleColor: "var(--bronze)",
+            isChampion: false,
+          })
         : `<div></div>`;
 
       podiumHtml = `
@@ -1357,14 +1530,15 @@ function renderKnockoutTab(t) {
         <div class="d-flex flex-wrap align-items-center gap-2">
           <span class="pill-live ${pendingKo === 0 ? "gold-dot" : ""}">${pendingKo === 0 ? "Cuadro cerrado" : "Fase final"}</span>
           <span class="ctx-label">
-            ${pendingKo > 0
-      ? `Al mejor de 3 partidas · ${pendingKo === 1 ? "queda 1 partido" : `quedan ${pendingKo} partidos`}`
-      : "Todos los cruces decididos"
-    }
+            ${
+              pendingKo > 0
+                ? `Eliminación directa · ${pendingKo === 1 ? "queda 1 partido" : `quedan ${pendingKo} partidos`}`
+                : "Todos los cruces decididos"
+            }
           </span>
         </div>
         <div class="d-flex align-items-center gap-3">
-          <small class="text-secondary fw-bold d-none d-sm-inline">Pulsa un cruce para anotar</small>
+          <small class="text-secondary fw-bold d-none d-sm-inline">Pulsa un cruce para marcar ganador</small>
           <div class="d-flex gap-2">
             <span class="rounded-circle" style="width:12px;height:12px;background:var(--red);"></span>
             <span class="rounded-circle" style="width:12px;height:12px;background:var(--blue);"></span>
@@ -1390,14 +1564,14 @@ function renderBracketCard(t, m, isFinal, slotNum = 1, isBronze = false) {
   const tagLeft = isFinal
     ? "🏆 Final"
     : isBronze
-      ? "🥉 Bronce"
-      : `Cruce ${slotNum}`;
+    ? "🥉 Bronce"
+    : `Cruce ${slotNum}`;
 
   const statusText = m.isFinished
-    ? "Finalizado"
+    ? "Decidido"
     : ready
-      ? "Anotar"
-      : "Esperando";
+    ? "Elegir ganador"
+    : "Esperando";
 
   return `
     <div class="k-card ${isFinal ? "final" : ""} ${isPlayableNow ? "ready-live" : ""} ${!ready ? "disabled" : ""}" ${ready ? `data-match-id="${m.id}"` : ""}>
@@ -1405,13 +1579,13 @@ function renderBracketCard(t, m, isFinal, slotNum = 1, isBronze = false) {
         <span>${tagLeft}</span>
         <span class="k-status">${statusText}</span>
       </div>
-      <div class="bar-row ${aWon ? "win" : ""}">
+      <div class="bar-row ${aWon ? "win" : bWon ? "lost" : ""}">
         <span>${escapeHtml(nameA)}</span>
-        ${beadsHtml(m.isFinished ? m.scoreA : 0)}
+        ${aWon ? `<span class="ko-win-pill"><i class="bi bi-check-lg"></i> Pasa</span>` : ""}
       </div>
-      <div class="bar-row blue ${bWon ? "win" : ""}">
+      <div class="bar-row blue ${bWon ? "win" : aWon ? "lost" : ""}">
         <span>${escapeHtml(nameB)}</span>
-        ${beadsHtml(m.isFinished ? m.scoreB : 0)}
+        ${bWon ? `<span class="ko-win-pill"><i class="bi bi-check-lg"></i> Pasa</span>` : ""}
       </div>
     </div>`;
 }
@@ -1431,7 +1605,11 @@ function generateKnockoutForTournament(t) {
       )
     );
   const maxId = Math.max(0, ...t.matches.map((m) => m.id));
-  const bracket = TournamentEngine.generateKnockoutBracket(groupedStandings, maxId + 1);
+  const bracket = TournamentEngine.generateKnockoutBracket(
+    groupedStandings,
+    maxId + 1,
+    t.knockoutSize
+  );
   t.matches = [...t.matches.filter((m) => m.phase !== "KNOCKOUT"), ...bracket];
   t.status = "KNOCKOUT";
   state.liveMatchId = null;
@@ -1571,24 +1749,26 @@ function openMatchModal(t, match) {
             <span class="small fw-bold lh-sm" style="color:var(--red);">${escapeHtml(teamA)}</span>
             <div class="d-flex gap-1 flex-shrink-0">
               ${[0, 1, 2, 3, 4, 5]
-          .map(
-            (g) =>
-              `<button type="button" class="btn rounded-2 goal-btn tnum ${games[idx].a === g ? "active-red" : ""
-              }" data-g="${idx}" data-side="a" data-val="${g}">${g}</button>`
-          )
-          .join("")}
+                .map(
+                  (g) =>
+                    `<button type="button" class="btn rounded-2 goal-btn tnum ${
+                      games[idx].a === g ? "active-red" : ""
+                    }" data-g="${idx}" data-side="a" data-val="${g}">${g}</button>`
+                )
+                .join("")}
             </div>
           </div>
           <div class="d-flex align-items-center justify-content-between gap-2">
             <span class="small fw-bold lh-sm" style="color:var(--blue);">${escapeHtml(teamB)}</span>
             <div class="d-flex gap-1 flex-shrink-0">
               ${[0, 1, 2, 3, 4, 5]
-          .map(
-            (g) =>
-              `<button type="button" class="btn rounded-2 goal-btn tnum ${games[idx].b === g ? "active-blue" : ""
-              }" data-g="${idx}" data-side="b" data-val="${g}">${g}</button>`
-          )
-          .join("")}
+                .map(
+                  (g) =>
+                    `<button type="button" class="btn rounded-2 goal-btn tnum ${
+                      games[idx].b === g ? "active-blue" : ""
+                    }" data-g="${idx}" data-side="b" data-val="${g}">${g}</button>`
+                )
+                .join("")}
             </div>
           </div>
         </div>`;
@@ -1664,64 +1844,54 @@ function openMatchModal(t, match) {
 
     drawGroupDialog();
   } else {
-    let gamesA = Math.min(2, Math.max(0, match.scoreA));
-    let gamesB = Math.min(2, Math.max(0, match.scoreB));
+    // Eliminatorias: selección directa de ganador
+    let selectedSide = match.isFinished
+      ? match.scoreA > match.scoreB
+        ? "a"
+        : "b"
+      : null;
 
     const drawKoDialog = () => {
-      const valid = (gamesA === 2 && gamesB <= 1) || (gamesB === 2 && gamesA <= 1);
       box.innerHTML = `
         <div class="modal-header border-bottom-0 pb-0">
           <div>
             <h5 class="modal-title mb-0">${describeMatchContext(t, match)}</h5>
-            <div class="small text-secondary">Al mejor de 3 partidas</div>
+            <div class="small text-secondary">Pulsa la pareja ganadora</div>
           </div>
         </div>
-        <div class="modal-body">
-          <div class="d-flex align-items-center justify-content-between gap-2">
-            <span class="fw-bold lh-sm" style="color:var(--red);">${escapeHtml(teamA)}</span>
-            <div class="d-flex gap-2 flex-shrink-0">
-              ${[0, 1, 2]
-          .map(
-            (v) =>
-              `<button type="button" class="btn rounded-3 bo3-btn tnum ${gamesA === v ? "active-red" : ""}" data-ko="a" data-v="${v}">${v}</button>`
-          )
-          .join("")}
+        <div class="modal-body d-flex flex-column gap-3">
+          <button type="button" class="ko-pick-btn r ${selectedSide === "a" ? "selected" : ""}" data-ko-winner="a">
+            <div>
+              <span class="ko-pick-side">Barra roja</span>
+              <span class="ko-pick-name">${escapeHtml(teamA)}</span>
             </div>
-          </div>
-          <hr class="my-3" />
-          <div class="d-flex align-items-center justify-content-between gap-2">
-            <span class="fw-bold lh-sm" style="color:var(--blue);">${escapeHtml(teamB)}</span>
-            <div class="d-flex gap-2 flex-shrink-0">
-              ${[0, 1, 2]
-          .map(
-            (v) =>
-              `<button type="button" class="btn rounded-3 bo3-btn tnum ${gamesB === v ? "active-blue" : ""}" data-ko="b" data-v="${v}">${v}</button>`
-          )
-          .join("")}
+            <i class="bi ${selectedSide === "a" ? "bi-trophy-fill" : "bi-circle"} fs-4"></i>
+          </button>
+
+          <button type="button" class="ko-pick-btn b ${selectedSide === "b" ? "selected" : ""}" data-ko-winner="b">
+            <div>
+              <span class="ko-pick-side">Barra azul</span>
+              <span class="ko-pick-name">${escapeHtml(teamB)}</span>
             </div>
-          </div>
+            <i class="bi ${selectedSide === "b" ? "bi-trophy-fill" : "bi-circle"} fs-4"></i>
+          </button>
         </div>
         <div class="modal-footer border-top-0 pt-0">
           <button type="button" class="btn-tactile" data-bs-dismiss="modal">Cancelar</button>
-          <button type="button" id="modal-save" class="btn-tactile-ink" ${!valid ? "disabled" : ""}>Guardar resultado</button>
+          <button type="button" id="modal-save" class="btn-tactile-ink" ${!selectedSide ? "disabled" : ""}>Confirmar ganador</button>
         </div>
       `;
 
-      box.querySelectorAll("[data-ko]").forEach((btn) => {
+      box.querySelectorAll("[data-ko-winner]").forEach((btn) => {
         btn.onclick = () => {
-          const v = Number(btn.dataset.v);
-          if (btn.dataset.ko === "a") {
-            gamesA = v;
-            if (v === 2 && gamesB === 2) gamesB = 1;
-          } else {
-            gamesB = v;
-            if (v === 2 && gamesA === 2) gamesA = 1;
-          }
+          selectedSide = btn.dataset.koWinner;
           drawKoDialog();
         };
       });
 
       document.getElementById("modal-save").onclick = () => {
+        if (!selectedSide) return;
+
         const queueBefore = getPlayableQueue(t);
         const currIdx = queueBefore.findIndex((m) => m.id === match.id);
         const candidateNext =
@@ -1729,8 +1899,9 @@ function openMatchModal(t, match) {
             ? queueBefore[(currIdx + 1) % queueBefore.length]
             : null;
 
-        match.scoreA = gamesA;
-        match.scoreB = gamesB;
+        match.scoreA = selectedSide === "a" ? 1 : 0;
+        match.scoreB = selectedSide === "b" ? 1 : 0;
+        match.gameScores = "";
         match.isFinished = true;
         t.matches = TournamentEngine.advanceWinner(t.matches, match);
 
