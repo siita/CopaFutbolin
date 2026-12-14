@@ -422,9 +422,7 @@ body {
 }
 
 @keyframes blinkDot {
-  50% {
-    opacity: 0.2;
-  }
+  50% { opacity: 0.2; }
 }
 
 .ctx-label {
@@ -474,17 +472,9 @@ body {
   box-shadow: 0 8px 16px rgba(0, 0, 0, 0.45);
 }
 
-.plate.r {
-  --c: var(--red);
-}
-
-.plate.b {
-  --c: var(--blue);
-}
-
-.plate.gold {
-  --c: var(--gold);
-}
+.plate.r { --c: var(--red); }
+.plate.b { --c: var(--blue); }
+.plate.gold { --c: var(--gold); }
 
 .plate span {
   display: block;
@@ -649,6 +639,21 @@ body {
   font-weight: 800;
 }
 
+.bar-row.lost {
+  opacity: 0.52;
+  text-decoration: line-through;
+}
+
+.ko-win-pill {
+  font: 800 11px var(--exp);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--turf);
+  color: #fff;
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+
 .beads {
   display: flex;
   gap: 4px;
@@ -791,29 +796,17 @@ body {
   .podium-section {
     padding: 16px;
   }
-
   .podium-stage {
     grid-template-columns: 1fr;
     gap: 1rem;
   }
-
-  .podium-col.first {
-    order: 1;
-  }
-
-  .podium-col.second {
-    order: 2;
-  }
-
-  .podium-col.third {
-    order: 3;
-  }
-
+  .podium-col.first { order: 1; }
+  .podium-col.second { order: 2; }
+  .podium-col.third { order: 3; }
   .podium-card {
     border-bottom: 2px solid #d4d5cc;
     border-radius: 14px;
   }
-
   .podium-step {
     display: none;
   }
@@ -942,13 +935,63 @@ body {
   font-size: 16px;
 }
 
-.k-card .bar-row+.bar-row {
+.k-card .bar-row + .bar-row {
   border-top: 1px solid #e6e3d8;
 }
 
 .bracket-connectors {
   width: 48px;
   margin-top: 48px;
+}
+
+/* Botones de selección directa de ganador en eliminatorias */
+.ko-pick-btn {
+  width: 100%;
+  border: 2px solid #d4d1c5;
+  border-bottom: 5px solid var(--c, var(--red));
+  border-radius: 14px;
+  background: #fff;
+  color: var(--ink);
+  padding: 14px 18px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  transition: transform 0.1s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+
+.ko-pick-btn.r { --c: var(--red); }
+.ko-pick-btn.b { --c: var(--blue); }
+
+.ko-pick-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.15);
+}
+
+.ko-pick-btn.selected {
+  background: var(--c);
+  border-color: var(--c);
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
+}
+
+.ko-pick-btn .ko-pick-side {
+  display: block;
+  font: 800 11px var(--exp);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--c);
+}
+
+.ko-pick-btn.selected .ko-pick-side {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.ko-pick-btn .ko-pick-name {
+  display: block;
+  font: italic 900 20px/1.15 var(--exp);
+  font-stretch: 110%;
 }
 
 /* Pantalla de Normas */
@@ -961,21 +1004,10 @@ body {
   height: 100%;
 }
 
-.rule-card.r {
-  --c: var(--red);
-}
-
-.rule-card.b {
-  --c: var(--blue);
-}
-
-.rule-card.g {
-  --c: var(--turf);
-}
-
-.rule-card.gold {
-  --c: var(--gold);
-}
+.rule-card.r { --c: var(--red); }
+.rule-card.b { --c: var(--blue); }
+.rule-card.g { --c: var(--turf); }
+.rule-card.gold { --c: var(--gold); }
 
 .rule-badge {
   display: inline-flex;
@@ -1061,28 +1093,6 @@ body {
 }
 
 .goal-btn.active-blue {
-  background: var(--blue);
-  border-color: var(--blue-d);
-  color: #fff;
-}
-
-.bo3-btn {
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  font: italic 900 18px var(--exp);
-  background: #e3e1d8;
-  color: var(--mute);
-  border: 2px solid #cfcabd;
-}
-
-.bo3-btn.active-red {
-  background: var(--red);
-  border-color: var(--red-d);
-  color: #fff;
-}
-
-.bo3-btn.active-blue {
   background: var(--blue);
   border-color: var(--blue-d);
   color: #fff;
